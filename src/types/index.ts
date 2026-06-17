@@ -23,6 +23,31 @@ export interface ActionItem {
   createdBy: string;
 }
 
+export type ActionHistoryType = 'created' | 'status-changed' | 'deleted';
+
+export interface ActionHistoryLog {
+  id: string;
+  actionId: string;
+  meetingId: string;
+  type: ActionHistoryType;
+  oldStatus?: ActionStatus;
+  newStatus?: ActionStatus;
+  operatorId: string;
+  operatorName: string;
+  timestamp: string;
+}
+
+export interface Notification {
+  id: string;
+  type: 'action-completed' | 'meeting-created' | 'action-assigned';
+  recipientId: string;
+  content: string;
+  relatedId: string;
+  relatedType: 'meeting' | 'action';
+  read: boolean;
+  createdAt: string;
+}
+
 export interface Meeting {
   id: string;
   title: string;
@@ -41,17 +66,6 @@ export interface Meeting {
   updatedAt: string;
 }
 
-export interface Notification {
-  id: string;
-  type: 'action-completed' | 'meeting-created' | 'action-assigned';
-  recipientId: string;
-  content: string;
-  relatedId: string;
-  relatedType: 'meeting' | 'action';
-  read: boolean;
-  createdAt: string;
-}
-
 export interface MeetingFilters {
   search: string;
   project: string;
@@ -66,6 +80,7 @@ export interface ActionFilters {
   assignee: string;
   meetingId: string;
   status: ActionStatus | '';
+  dueDateRange: 'all' | 'this-week' | 'next-week' | 'overdue';
 }
 
 export type PageAnimation = 'fade-in' | 'slide-up' | 'scale-in';

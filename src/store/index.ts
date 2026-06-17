@@ -1,7 +1,7 @@
 import { create } from 'zustand';
-import type { Meeting, ActionItem, Notification, User, MeetingFilters, ActionFilters, ActionStatus } from '@/types';
+import type { Meeting, ActionItem, Notification, User, MeetingFilters, ActionFilters, ActionStatus, ActionHistoryLog } from '@/types';
 import { storage } from '@/utils/storage';
-import { parseActionsFromContent, createActionItem, generateId, isOverdue } from '@/utils/actionParser';
+import { parseActionsFromContent, createActionItem, generateId, isOverdue, getDaysUntilDue } from '@/utils/actionParser';
 import { generateMeetingEmail, sendEmailMock } from '@/utils/emailService';
 
 interface AppState {
@@ -9,6 +9,7 @@ interface AppState {
   meetings: Meeting[];
   actions: ActionItem[];
   notifications: Notification[];
+  actionHistory: ActionHistoryLog[];
   currentUser: User;
   meetingFilters: MeetingFilters;
   actionFilters: ActionFilters;
@@ -30,10 +31,13 @@ interface AppState {
   getFilteredActions: () => ActionItem[];
   getActionsByAssignee: (assigneeId: string) => ActionItem[];
   getActionsByMeeting: (meetingId: string) => ActionItem[];
+  getActionHistoryByMeeting: (meetingId: string) => ActionHistoryLog[];
+  getActionHistoryByAction: (actionId: string) => ActionHistoryLog[];
 
   markNotificationRead: (notificationId: string) => void;
   markAllNotificationsRead: () => void;
   getUnreadNotificationCount: () => number;
+  getCurrentUserNotifications: () => Notification[];
 
   sendMeetingEmail: (meetingId: string) => Promise<boolean>;
 
@@ -52,6 +56,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   meetings: [],
   actions: [],
   notifications: [],
+  actionHistory: [],
   currentUser: {} as User,
   meetingFilters: {
     search: '',
@@ -66,6 +71,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     assignee: '',
     meetingId: '',
     status: '',
+    dueDateRange: 'all',
   },
   loading: true,
 
@@ -76,6 +82,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       meetings: storage.getMeetings(),
       actions: storage.getActions(),
       notifications: storage.getNotifications(),
+      actionHistory: storage.getActionHistory(),
       currentUser: storage.getCurrentUser(),
       loading: false,
     });
@@ -111,6 +118,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       updatedAt: new Date().toISOString(),
     };
 
+    const now = new Date().toISOString();
     const newNotifications: Notification[] = actionItems.map(action => ({
       id: generateId('n'),
       type: 'action-assigned',
@@ -119,22 +127,35 @@ export const useAppStore = create<AppState>((set, get) => ({
       relatedId: action.id,
       relatedType: 'action',
       read: false,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+    }));
+
+    const newHistory: ActionHistoryLog[] = actionItems.map(action => ({
+      id: generateId('h'),
+      actionId: action.id,
+      meetingId,
+      type: 'created',
+      operatorId: currentUser.id,
+      operatorName: currentUser.name,
+      timestamp: now,
     }));
 
     set(state => {
       const updatedMeetings = [newMeeting, ...state.meetings];
       const updatedActions = [...actionItems, ...state.actions];
       const updatedNotifications = [...newNotifications, ...state.notifications];
+      const updatedHistory = [...newHistory, ...state.actionHistory];
       
       storage.saveMeetings(updatedMeetings);
       storage.saveActions(updatedActions);
       storage.saveNotifications(updatedNotifications);
+      storage.saveActionHistory(updatedHistory);
       
       return {
         meetings: updatedMeetings,
         actions: updatedActions,
         notifications: updatedNotifications,
+        actionHistory: updatedHistory,
       };
     });
 
@@ -147,7 +168,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (meetingIndex === -1) return;
 
     const existingMeeting = meetings[meetingIndex];
-    const allContent = `${updates.discussionPoints || existingMeeting.discussionPoints}\n${updates.decisions || existingMeeting.decisions}`;
+    const allContent = `${updates.discussionPoints !== undefined ? updates.discussionPoints : existingMeeting.discussionPoints}\n${updates.decisions !== undefined ? updates.decisions : existingMeeting.decisions}`;
     const parsedActions = parseActionsFromContent(allContent, users);
     
     const parsedActionKeys = new Set(
@@ -174,7 +195,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       .filter(parsed => {
         const user = users.find(u => u.name === parsed.assigneeName);
         if (!user) return false;
-        const key = `${user.id}:${parsed.content}`;
         const existing = existingMeeting.actionItems.find(
           a => a.assigneeId === user.id && a.content === parsed.content
         );
@@ -192,6 +212,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...newActions
     ];
 
+    const now = new Date().toISOString();
     const newNotifications: Notification[] = newActions.map(action => ({
       id: generateId('n'),
       type: 'action-assigned',
@@ -200,8 +221,32 @@ export const useAppStore = create<AppState>((set, get) => ({
       relatedId: action.id,
       relatedType: 'action',
       read: false,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     }));
+
+    const createdHistory: ActionHistoryLog[] = newActions.map(action => ({
+      id: generateId('h'),
+      actionId: action.id,
+      meetingId: id,
+      type: 'created',
+      operatorId: currentUser.id,
+      operatorName: currentUser.name,
+      timestamp: now,
+    }));
+
+    const deletedHistory: ActionHistoryLog[] = deletedActionIds.map(aid => {
+      const existing = existingMeeting.actionItems.find(a => a.id === aid);
+      return {
+        id: generateId('h'),
+        actionId: aid,
+        meetingId: id,
+        type: 'deleted',
+        oldStatus: existing?.status,
+        operatorId: currentUser.id,
+        operatorName: currentUser.name,
+        timestamp: now,
+      };
+    });
 
     const updatedMeeting: Meeting = {
       ...existingMeeting,
@@ -221,14 +266,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updatedNotifications = [...newNotifications, ...state.notifications]
         .filter(n => !deletedActionIds.includes(n.relatedId));
 
+      const updatedHistory = [...createdHistory, ...deletedHistory, ...state.actionHistory];
+
       storage.saveMeetings(updatedMeetings);
       storage.saveActions(updatedActions);
       storage.saveNotifications(updatedNotifications);
+      storage.saveActionHistory(updatedHistory);
 
       return {
         meetings: updatedMeetings,
         actions: updatedActions,
         notifications: updatedNotifications,
+        actionHistory: updatedHistory,
       };
     });
   },
@@ -237,13 +286,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     set(state => {
       const updatedMeetings = state.meetings.filter(m => m.id !== id);
       const updatedActions = state.actions.filter(a => a.meetingId !== id);
+      const updatedNotifications = state.notifications.filter(n => !state.actions.filter(a => a.meetingId === id).map(a => a.id).includes(n.relatedId));
       
       storage.saveMeetings(updatedMeetings);
       storage.saveActions(updatedActions);
+      storage.saveNotifications(updatedNotifications);
       
       return {
         meetings: updatedMeetings,
         actions: updatedActions,
+        notifications: updatedNotifications,
       };
     });
   },
@@ -288,18 +340,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   updateActionStatus: (actionId, status) => {
-    const { actions, meetings, currentUser, notifications } = get();
+    const { actions, meetings, currentUser, notifications, actionHistory } = get();
     const actionIndex = actions.findIndex(a => a.id === actionId);
     if (actionIndex === -1) return;
 
     const existingAction = actions[actionIndex];
+    if (existingAction.status === status) return;
+
     const wasNotDone = existingAction.status !== 'done';
     const isNowDone = status === 'done';
 
+    const now = new Date().toISOString();
     const updatedAction: ActionItem = {
       ...existingAction,
       status,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
 
     const newNotifications: Notification[] = [];
@@ -314,10 +369,22 @@ export const useAppStore = create<AppState>((set, get) => ({
           relatedId: existingAction.id,
           relatedType: 'action',
           read: false,
-          createdAt: new Date().toISOString(),
+          createdAt: now,
         });
       }
     }
+
+    const statusChangeHistory: ActionHistoryLog = {
+      id: generateId('h'),
+      actionId: existingAction.id,
+      meetingId: existingAction.meetingId,
+      type: 'status-changed',
+      oldStatus: existingAction.status,
+      newStatus: status,
+      operatorId: currentUser.id,
+      operatorName: currentUser.name,
+      timestamp: now,
+    };
 
     set(state => {
       const updatedActions = [...state.actions];
@@ -336,29 +403,39 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       const updatedNotifications = [...newNotifications, ...state.notifications];
+      const updatedHistory = [statusChangeHistory, ...state.actionHistory];
 
       storage.saveActions(updatedActions);
       storage.saveMeetings(updatedMeetings);
       storage.saveNotifications(updatedNotifications);
+      storage.saveActionHistory(updatedHistory);
 
       return {
         actions: updatedActions,
         meetings: updatedMeetings,
         notifications: updatedNotifications,
+        actionHistory: updatedHistory,
       };
     });
   },
 
   reorderActions: (actionIds, status) => {
+    const { currentUser, actionHistory } = get();
+    let changedActions: { id: string; oldStatus: ActionStatus }[] = [];
+
     set(state => {
+      const now = new Date().toISOString();
       const updatedActions = state.actions.map(action => {
         const index = actionIds.indexOf(action.id);
         if (index !== -1) {
+          if (action.status !== status) {
+            changedActions.push({ id: action.id, oldStatus: action.status });
+          }
           return {
             ...action,
             sortOrder: index,
             status,
-            updatedAt: new Date().toISOString(),
+            updatedAt: now,
           };
         }
         return action;
@@ -372,10 +449,28 @@ export const useAppStore = create<AppState>((set, get) => ({
         }),
       }));
 
+      if (changedActions.length > 0) {
+        const changeHistory = changedActions.map(c => ({
+          id: generateId('h'),
+          actionId: c.id,
+          meetingId: updatedActions.find(a => a.id === c.id)?.meetingId || '',
+          type: 'status-changed' as const,
+          oldStatus: c.oldStatus,
+          newStatus: status,
+          operatorId: currentUser.id,
+          operatorName: currentUser.name,
+          timestamp: now,
+        }));
+        const updatedHistory = [...changeHistory, ...state.actionHistory];
+        storage.saveActionHistory(updatedHistory);
+        state.actionHistory = updatedHistory;
+      }
+
       storage.saveActions(updatedActions);
       storage.saveMeetings(updatedMeetings);
 
       return {
+        ...state,
         actions: updatedActions,
         meetings: updatedMeetings,
       };
@@ -384,7 +479,28 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   getFilteredActions: () => {
     const { actions, actionFilters } = get();
-    const { search, assignee, meetingId, status } = actionFilters;
+    const { search, assignee, meetingId, status, dueDateRange } = actionFilters;
+
+    const getWeekRange = () => {
+      const now = new Date();
+      const dayOfWeek = now.getDay();
+      const monday = new Date(now);
+      monday.setDate(now.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1));
+      monday.setHours(0, 0, 0, 0);
+      const sunday = new Date(monday);
+      sunday.setDate(monday.getDate() + 6);
+      sunday.setHours(23, 59, 59, 999);
+      return { start: monday, end: sunday };
+    };
+
+    const getNextWeekRange = () => {
+      const { start, end } = getWeekRange();
+      const nextStart = new Date(start);
+      nextStart.setDate(start.getDate() + 7);
+      const nextEnd = new Date(end);
+      nextEnd.setDate(end.getDate() + 7);
+      return { start: nextStart, end: nextEnd };
+    };
 
     return actions
       .filter(action => {
@@ -392,6 +508,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (assignee && action.assigneeId !== assignee) return false;
         if (meetingId && action.meetingId !== meetingId) return false;
         if (status && action.status !== status) return false;
+        if (dueDateRange !== 'all') {
+          const due = new Date(action.dueDate);
+          if (dueDateRange === 'this-week') {
+            const { start, end } = getWeekRange();
+            if (due < start || due > end) return false;
+          } else if (dueDateRange === 'next-week') {
+            const { start, end } = getNextWeekRange();
+            if (due < start || due > end) return false;
+          } else if (dueDateRange === 'overdue') {
+            if (!isOverdue(action.dueDate, action.status)) return false;
+          }
+        }
         return true;
       })
       .sort((a, b) => {
@@ -424,10 +552,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
   },
 
+  getActionHistoryByMeeting: (meetingId) => {
+    return get().actionHistory
+      .filter(h => h.meetingId === meetingId)
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  },
+
+  getActionHistoryByAction: (actionId) => {
+    return get().actionHistory
+      .filter(h => h.actionId === actionId)
+      .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+  },
+
   markNotificationRead: (notificationId) => {
+    const { currentUser } = get();
     set(state => {
       const updatedNotifications = state.notifications.map(n =>
-        n.id === notificationId ? { ...n, read: true } : n
+        n.id === notificationId && n.recipientId === currentUser.id ? { ...n, read: true } : n
       );
       storage.saveNotifications(updatedNotifications);
       return { notifications: updatedNotifications };
@@ -448,6 +589,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   getUnreadNotificationCount: () => {
     const { notifications, currentUser } = get();
     return notifications.filter(n => !n.read && n.recipientId === currentUser.id).length;
+  },
+
+  getCurrentUserNotifications: () => {
+    const { notifications, currentUser } = get();
+    return notifications
+      .filter(n => n.recipientId === currentUser.id)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   },
 
   sendMeetingEmail: async (meetingId) => {

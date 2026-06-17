@@ -1,20 +1,22 @@
 import { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Edit2, Mail, Trash2, Calendar, Clock, Users, Folder, Send } from 'lucide-react';
+import { ArrowLeft, Edit2, Mail, Trash2, Calendar, Clock, Users, Folder, Send, History, CheckCircle2, Clock3, PlusCircle, Trash } from 'lucide-react';
 import { useAppStore } from '@/store';
-import { formatDate, highlightContent } from '@/utils/actionParser';
+import { formatDate, formatDateTime, highlightContent } from '@/utils/actionParser';
 import ActionList from '@/components/action/ActionList';
 import UserAvatar from '@/components/common/UserAvatar';
 import RichEditor from '@/components/meeting/RichEditor';
+import type { ActionStatus, ActionHistoryLog } from '@/types';
 
 export default function MeetingDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { getMeetingById, updateMeeting, deleteMeeting, sendMeetingEmail, users, currentUser } = useAppStore();
+  const { getMeetingById, updateMeeting, deleteMeeting, sendMeetingEmail, users, currentUser, getActionHistoryByMeeting } = useAppStore();
   
   const [isEditing, setIsEditing] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [activeTab, setActiveTab] = useState<'actions' | 'history'>('actions');
   const [editData, setEditData] = useState({
     title: '',
     discussionPoints: '',
@@ -22,6 +24,7 @@ export default function MeetingDetail() {
   });
 
   const meeting = getMeetingById(id || '');
+  const history = meeting ? getActionHistoryByMeeting(meeting.id) : [];
 
   if (!meeting) {
     return (
@@ -69,6 +72,22 @@ export default function MeetingDetail() {
 
   const creator = users.find(u => u.id === meeting.createdBy);
   const isCreator = meeting.createdBy === currentUser.id;
+
+  const statusLabel = (s?: ActionStatus) => ({
+    'todo': '未开始',
+    'in-progress': '进行中',
+    'done': '已完成',
+  }[s || 'todo']);
+
+  const getActionContent = (actionId: string) => {
+    return meeting.actionItems.find(a => a.id === actionId)?.content
+      || history.find(h => h.actionId === actionId)?.oldStatus === undefined
+      ? ''
+      : (() => {
+          const matched = history.find(h => h.actionId === actionId);
+          return matched ? `[已删除] 行动项 #${actionId.slice(-4)}` : '';
+        })();
+  };
 
   return (
     <div className="animate-fade-in max-w-5xl mx-auto">
@@ -218,17 +237,114 @@ export default function MeetingDetail() {
       </div>
 
       <div className="card p-6">
-        <h2 className="text-lg font-semibold text-gray-800 mb-4">
-          行动项
-          <span className="ml-2 text-sm font-normal text-gray-500">
-            ({meeting.actionItems.length} 个)
-          </span>
-        </h2>
-        <ActionList
-          actions={meeting.actionItems}
-          showMeeting={false}
-          emptyText="暂无行动项"
-        />
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex gap-4">
+            <button
+              onClick={() => setActiveTab('actions')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium transition-colors ${
+                activeTab === 'actions'
+                  ? 'bg-primary-50 text-primary-600'
+                  : 'text-gray-500 hover:bg-gray-100'
+              }`}
+            >
+              <CheckCircle2 size={16} />
+              行动项
+              <span className="text-sm opacity-75">({meeting.actionItems.length})</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('history')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-medium transition-colors ${
+                activeTab === 'history'
+                  ? 'bg-primary-50 text-primary-600'
+                  : 'text-gray-500 hover:bg-gray-100'
+              }`}
+            >
+              <History size={16} />
+              变更记录
+              <span className="text-sm opacity-75">({history.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {activeTab === 'actions' ? (
+          <ActionList
+            actions={meeting.actionItems}
+            showMeeting={false}
+            emptyText="暂无行动项"
+          />
+        ) : (
+          history.length === 0 ? (
+            <div className="text-center py-12 text-gray-400">
+              <History size={36} className="mx-auto mb-3 opacity-50" />
+              <p>暂无变更记录</p>
+            </div>
+          ) : (
+            <div className="relative">
+              <div className="absolute left-4 top-2 bottom-2 w-px bg-gray-200"></div>
+              <div className="space-y-4">
+                {history.map(log => {
+                  const actionContent = (() => {
+                    const existing = meeting.actionItems.find(a => a.id === log.actionId);
+                    if (existing) return existing.content;
+                    const createLog = history.find(h => h.actionId === log.actionId && h.type === 'created');
+                    const deleteLog = history.find(h => h.actionId === log.actionId && h.type === 'deleted');
+                    if (createLog || deleteLog) return `[已删除] 行动项 #${log.actionId.slice(-4)}`;
+                    return `行动项 #${log.actionId.slice(-4)}`;
+                  })();
+
+                  const Icon = log.type === 'created' ? PlusCircle
+                    : log.type === 'deleted' ? Trash
+                    : log.newStatus === 'done' ? CheckCircle2
+                    : Clock3;
+                  const iconColor = log.type === 'created' ? 'text-emerald-500 bg-emerald-50'
+                    : log.type === 'deleted' ? 'text-red-500 bg-red-50'
+                    : log.newStatus === 'done' ? 'text-emerald-500 bg-emerald-50'
+                    : log.newStatus === 'in-progress' ? 'text-amber-500 bg-amber-50'
+                    : 'text-gray-500 bg-gray-100';
+                  const operator = users.find(u => u.id === log.operatorId);
+
+                  return (
+                    <div key={log.id} className="relative pl-10">
+                      <div className={`absolute left-0 top-0 w-8 h-8 rounded-full flex items-center justify-center ${iconColor} border-2 border-white shadow`}>
+                        <Icon size={15} />
+                      </div>
+                      <div className="bg-gray-50 rounded-lg p-3 hover:bg-gray-100 transition-colors">
+                        <div className="flex items-start justify-between gap-3 mb-1">
+                          <div className="flex-1">
+                            <p className="text-sm font-medium text-gray-800">
+                              {log.type === 'created' && (
+                                <>{operator?.avatar} <span className="text-primary-600">{operator?.name || log.operatorName}</span> 创建了待办</>
+                              )}
+                              {log.type === 'deleted' && (
+                                <>{operator?.avatar} <span className="text-red-600">{operator?.name || log.operatorName}</span> 移除了待办（原状态：<span className="badge badge-todo">{statusLabel(log.oldStatus)}</span>）</>
+                              )}
+                              {log.type === 'status-changed' && log.newStatus !== undefined && (
+                                <>
+                                  {operator?.avatar} <span className="text-primary-600">{operator?.name || log.operatorName}</span> 更新了状态
+                                  <span className="mx-2">
+                                    <span className={`badge badge-${log.oldStatus}`}>{statusLabel(log.oldStatus)}</span>
+                                    <span className="mx-1 text-gray-400">→</span>
+                                    <span className={`badge badge-${log.newStatus}`}>{statusLabel(log.newStatus)}</span>
+                                  </span>
+                                </>
+                              )}
+                            </p>
+                          </div>
+                          <span className="text-xs text-gray-400 whitespace-nowrap">
+                            {formatDateTime(log.timestamp)}
+                          </span>
+                        </div>
+                        <p className="text-sm text-gray-600 line-clamp-2">
+                          📌 {actionContent}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )
+        )}
       </div>
 
       {showDeleteConfirm && (

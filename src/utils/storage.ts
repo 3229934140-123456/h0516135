@@ -1,5 +1,5 @@
-import type { Meeting, ActionItem, Notification, User } from '@/types';
-import { mockMeetings, mockActions, mockNotifications, mockUsers, currentUser } from './mockData';
+import type { Meeting, ActionItem, Notification, User, ActionHistoryLog } from '@/types';
+import { mockMeetings, mockActions, mockNotifications, mockUsers, currentUser, mockActionHistory } from './mockData';
 
 const STORAGE_KEYS = {
   MEETINGS: 'meeting_tracker_meetings',
@@ -7,6 +7,7 @@ const STORAGE_KEYS = {
   NOTIFICATIONS: 'meeting_tracker_notifications',
   USERS: 'meeting_tracker_users',
   CURRENT_USER: 'meeting_tracker_current_user',
+  ACTION_HISTORY: 'meeting_tracker_action_history',
 };
 
 export const storage = {
@@ -17,6 +18,7 @@ export const storage = {
       this.saveNotifications(mockNotifications);
       this.saveUsers(mockUsers);
       this.saveCurrentUser(currentUser);
+      this.saveActionHistory(mockActionHistory);
     } else {
       this.migrateData();
     }
@@ -26,7 +28,12 @@ export const storage = {
     const actions = this.getActions();
     const meetings = this.getMeetings();
     const filters = localStorage.getItem('meeting_tracker_meeting_filters');
+    const history = localStorage.getItem(STORAGE_KEYS.ACTION_HISTORY);
     
+    if (!history) {
+      this.saveActionHistory(mockActionHistory);
+    }
+
     let actionsChanged = false;
     const migratedActions = actions.map((action, index) => {
       if (action.sortOrder === undefined) {
@@ -114,5 +121,14 @@ export const storage = {
 
   clearAll() {
     Object.values(STORAGE_KEYS).forEach(key => localStorage.removeItem(key));
+  },
+
+  getActionHistory(): ActionHistoryLog[] {
+    const data = localStorage.getItem(STORAGE_KEYS.ACTION_HISTORY);
+    return data ? JSON.parse(data) : [];
+  },
+
+  saveActionHistory(history: ActionHistoryLog[]) {
+    localStorage.setItem(STORAGE_KEYS.ACTION_HISTORY, JSON.stringify(history));
   },
 };

@@ -25,7 +25,7 @@ const columns = [
 ];
 
 export default function ActionKanban() {
-  const { actions, updateActionStatus, reorderActions, actionFilters, setActionFilters, users } = useAppStore();
+  const { updateActionStatus, reorderActions, actionFilters, setActionFilters, users, getFilteredActions } = useAppStore();
   const [showFilters, setShowFilters] = useState(false);
 
   const sensors = useSensors(
@@ -39,15 +39,14 @@ export default function ActionKanban() {
     })
   );
 
-  const filteredActions = actions.filter(action => {
-    if (actionFilters.search && !action.content.toLowerCase().includes(actionFilters.search.toLowerCase())) {
-      return false;
-    }
-    if (actionFilters.assignee && action.assigneeId !== actionFilters.assignee) {
-      return false;
-    }
-    return true;
-  });
+  const filteredActions = getFilteredActions();
+
+  const dueDateOptions: Array<{ value: 'all' | 'this-week' | 'next-week' | 'overdue'; label: string }> = [
+    { value: 'all', label: '全部截止日期' },
+    { value: 'this-week', label: '📅 本周要交付' },
+    { value: 'next-week', label: '📆 下周要交付' },
+    { value: 'overdue', label: '⚠️ 已逾期' },
+  ];
 
   const getActionsByStatus = (status: ActionStatus) =>
     filteredActions
@@ -62,13 +61,13 @@ export default function ActionKanban() {
     const activeId = active.id as string;
     const overId = over.id as string;
 
-    const activeAction = actions.find(a => a.id === activeId);
+    const activeAction = filteredActions.find(a => a.id === activeId);
     if (!activeAction) return;
 
     const overIsColumn = columns.some(col => col.status === overId);
     const targetStatus = overIsColumn
       ? overId as ActionStatus
-      : (actions.find(a => a.id === overId)?.status || activeAction.status);
+      : (filteredActions.find(a => a.id === overId)?.status || activeAction.status);
 
     const columnActions = filteredActions
       .filter(a => a.status === targetStatus)
@@ -129,7 +128,7 @@ export default function ActionKanban() {
                 onChange={(e) => setActionFilters({ assignee: e.target.value })}
                 className="input"
               >
-                <option value="">全部</option>
+                <option value="">全部负责人</option>
                 {users.map(user => (
                   <option key={user.id} value={user.id}>
                     {user.avatar} {user.name}
@@ -137,7 +136,43 @@ export default function ActionKanban() {
                 ))}
               </select>
             </div>
+            <div>
+              <label className="label">截止日期</label>
+              <select
+                value={actionFilters.dueDateRange}
+                onChange={(e) => setActionFilters({ dueDateRange: e.target.value as any })}
+                className="input"
+              >
+                {dueDateOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-end">
+              <button
+                onClick={() => setActionFilters({
+                  search: '',
+                  assignee: '',
+                  meetingId: '',
+                  status: '',
+                  dueDateRange: 'all',
+                })}
+                className="btn btn-secondary w-full"
+              >
+                重置筛选
+              </button>
+            </div>
           </div>
+          {actionFilters.assignee || actionFilters.dueDateRange !== 'all' ? (
+            <div className="mt-3 pt-3 border-t border-gray-100">
+              <p className="text-xs text-gray-500">
+                当前筛选：
+                {actionFilters.assignee && <span className="ml-1 inline-block badge badge-in-progress">负责人：{users.find(u => u.id === actionFilters.assignee)?.name}</span>}
+                {actionFilters.dueDateRange !== 'all' && <span className="ml-1 inline-block badge badge-todo">{dueDateOptions.find(o => o.value === actionFilters.dueDateRange)?.label}</span>}
+                <span className="ml-2 text-primary-500 font-medium">共 {filteredActions.length} 条行动项</span>
+              </p>
+            </div>
+          ) : null}
         </div>
       )}
 
