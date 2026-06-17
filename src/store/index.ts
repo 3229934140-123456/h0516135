@@ -190,6 +190,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       .filter(a => !keptActionIds.has(a.id))
       .map(a => a.id);
 
+    const newTitle = updates.title !== undefined ? updates.title : existingMeeting.title;
+    const titleChanged = updates.title !== undefined && updates.title !== existingMeeting.title;
+
     const keptActions = existingMeeting.actionItems.filter(a => keptActionIds.has(a.id));
     const newActions = parsedActions
       .filter(parsed => {
@@ -204,11 +207,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         return true;
       })
-      .map((parsed, index) => createActionItem(parsed, id, existingMeeting.title, users, currentUser.id, keptActions.length + index))
+      .map((parsed, index) => createActionItem(parsed, id, newTitle, users, currentUser.id, keptActions.length + index))
       .filter(Boolean) as ActionItem[];
 
     const updatedMeetingActions = [
-      ...existingMeeting.actionItems.filter(a => keptActionIds.has(a.id)),
+      ...existingMeeting.actionItems
+        .filter(a => keptActionIds.has(a.id))
+        .map(a => titleChanged ? { ...a, meetingTitle: newTitle } : a),
       ...newActions
     ];
 
@@ -259,9 +264,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       const updatedMeetings = [...state.meetings];
       updatedMeetings[meetingIndex] = updatedMeeting;
       
-      const updatedActions = state.actions
+      let updatedActions = state.actions
         .filter(a => a.meetingId !== id || keptActionIds.has(a.id))
         .concat(newActions);
+
+      if (titleChanged) {
+        updatedActions = updatedActions.map(a =>
+          a.meetingId === id ? { ...a, meetingTitle: newTitle } : a
+        );
+      }
       
       const updatedNotifications = [...newNotifications, ...state.notifications]
         .filter(n => !deletedActionIds.includes(n.relatedId));
