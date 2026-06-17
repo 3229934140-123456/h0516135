@@ -17,6 +17,53 @@ export const storage = {
       this.saveNotifications(mockNotifications);
       this.saveUsers(mockUsers);
       this.saveCurrentUser(currentUser);
+    } else {
+      this.migrateData();
+    }
+  },
+
+  migrateData() {
+    const actions = this.getActions();
+    const meetings = this.getMeetings();
+    const filters = localStorage.getItem('meeting_tracker_meeting_filters');
+    
+    let actionsChanged = false;
+    const migratedActions = actions.map((action, index) => {
+      if (action.sortOrder === undefined) {
+        actionsChanged = true;
+        return { ...action, sortOrder: index };
+      }
+      return action;
+    });
+    if (actionsChanged) {
+      this.saveActions(migratedActions);
+    }
+
+    const migratedMeetings = meetings.map(meeting => ({
+      ...meeting,
+      actionItems: meeting.actionItems.map(ai => {
+        const migrated = migratedActions.find(a => a.id === ai.id);
+        return migrated || ai;
+      })
+    }));
+    if (actionsChanged) {
+      this.saveMeetings(migratedMeetings);
+    }
+
+    if (filters) {
+      try {
+        const parsed = JSON.parse(filters);
+        if (parsed.attendee && !parsed.meetingType) {
+          const oldTypes = ['产品周会', '技术评审', '项目同步', '需求评审', '团队例会', '其他'];
+          if (oldTypes.includes(parsed.attendee)) {
+            parsed.meetingType = parsed.attendee;
+            parsed.attendee = '';
+            localStorage.setItem('meeting_tracker_meeting_filters', JSON.stringify(parsed));
+          }
+        }
+      } catch (e) {
+        // ignore
+      }
     }
   },
 

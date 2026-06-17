@@ -64,7 +64,8 @@ export function createActionItem(
   meetingId: string,
   meetingTitle: string,
   users: User[],
-  createdBy: string
+  createdBy: string,
+  sortOrder: number = 0
 ): ActionItem | null {
   const user = users.find(u => u.name === parsed.assigneeName);
   if (!user) return null;
@@ -78,6 +79,7 @@ export function createActionItem(
     assigneeName: user.name,
     dueDate: parsed.dueDate,
     status: 'todo',
+    sortOrder,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     createdBy,

@@ -25,7 +25,7 @@ const columns = [
 ];
 
 export default function ActionKanban() {
-  const { actions, updateActionStatus, actionFilters, setActionFilters, users } = useAppStore();
+  const { actions, updateActionStatus, reorderActions, actionFilters, setActionFilters, users } = useAppStore();
   const [showFilters, setShowFilters] = useState(false);
 
   const sensors = useSensors(
@@ -50,7 +50,9 @@ export default function ActionKanban() {
   });
 
   const getActionsByStatus = (status: ActionStatus) =>
-    filteredActions.filter(a => a.status === status);
+    filteredActions
+      .filter(a => a.status === status)
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
@@ -63,21 +65,37 @@ export default function ActionKanban() {
     const activeAction = actions.find(a => a.id === activeId);
     if (!activeAction) return;
 
-    if (columns.some(col => col.status === overId)) {
-      updateActionStatus(activeId, overId as ActionStatus);
-      return;
+    const overIsColumn = columns.some(col => col.status === overId);
+    const targetStatus = overIsColumn
+      ? overId as ActionStatus
+      : (actions.find(a => a.id === overId)?.status || activeAction.status);
+
+    const columnActions = filteredActions
+      .filter(a => a.status === targetStatus)
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+
+    let orderedIds = columnActions.map(a => a.id);
+
+    if (!overIsColumn) {
+      const overIndex = orderedIds.indexOf(overId);
+      const activeIndex = orderedIds.indexOf(activeId);
+      if (activeIndex !== -1) {
+        orderedIds.splice(activeIndex, 1);
+      }
+      if (overIndex !== -1) {
+        orderedIds.splice(overIndex, 0, activeId);
+      } else {
+        orderedIds.push(activeId);
+      }
+    } else if (!orderedIds.includes(activeId)) {
+      orderedIds.push(activeId);
     }
 
-    const overAction = actions.find(a => a.id === overId);
-    if (overAction && activeAction.status !== overAction.status) {
-      updateActionStatus(activeId, overAction.status);
+    if (targetStatus !== activeAction.status) {
+      updateActionStatus(activeId, targetStatus);
     }
 
-    const oldIndex = actions.findIndex(a => a.id === activeId);
-    const newIndex = actions.findIndex(a => a.id === overId);
-    if (oldIndex !== newIndex) {
-      arrayMove(actions, oldIndex, newIndex);
-    }
+    reorderActions(orderedIds, targetStatus);
   };
 
   return (

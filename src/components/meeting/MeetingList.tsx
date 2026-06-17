@@ -60,8 +60,8 @@ export default function MeetingList() {
             <div>
               <label className="label">会议类型</label>
               <select
-                value={meetingFilters.attendee}
-                onChange={(e) => setMeetingFilters({ attendee: e.target.value })}
+                value={meetingFilters.meetingType}
+                onChange={(e) => setMeetingFilters({ meetingType: e.target.value })}
                 className="input"
               >
                 <option value="">全部类型</option>
@@ -100,6 +100,7 @@ export default function MeetingList() {
               onClick={() => setMeetingFilters({
                 search: '',
                 project: '',
+                meetingType: '',
                 attendee: '',
                 dateFrom: '',
                 dateTo: '',

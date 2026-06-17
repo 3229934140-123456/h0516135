@@ -17,6 +17,7 @@ export interface ActionItem {
   assigneeName: string;
   dueDate: string;
   status: ActionStatus;
+  sortOrder: number;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -54,6 +55,7 @@ export interface Notification {
 export interface MeetingFilters {
   search: string;
   project: string;
+  meetingType: string;
   attendee: string;
   dateFrom: string;
   dateTo: string;

@@ -26,6 +26,7 @@ interface AppState {
   getUnfinishedActionsFromLastMeeting: (meetingType: string, excludeMeetingId?: string) => ActionItem[];
 
   updateActionStatus: (actionId: string, status: ActionStatus) => void;
+  reorderActions: (actionIds: string[], status: ActionStatus) => void;
   getFilteredActions: () => ActionItem[];
   getActionsByAssignee: (assigneeId: string) => ActionItem[];
   getActionsByMeeting: (meetingId: string) => ActionItem[];
@@ -55,6 +56,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   meetingFilters: {
     search: '',
     project: '',
+    meetingType: '',
     attendee: '',
     dateFrom: '',
     dateTo: '',
@@ -98,7 +100,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const allContent = `${meetingData.discussionPoints}\n${meetingData.decisions}`;
     const parsedActions = parseActionsFromContent(allContent, users);
     const actionItems = parsedActions
-      .map(parsed => createActionItem(parsed, meetingId, meetingData.title, users, currentUser.id))
+      .map((parsed, index) => createActionItem(parsed, meetingId, meetingData.title, users, currentUser.id, index))
       .filter(Boolean) as ActionItem[];
 
     const newMeeting: Meeting = {
@@ -148,17 +150,47 @@ export const useAppStore = create<AppState>((set, get) => ({
     const allContent = `${updates.discussionPoints || existingMeeting.discussionPoints}\n${updates.decisions || existingMeeting.decisions}`;
     const parsedActions = parseActionsFromContent(allContent, users);
     
-    const existingActionContents = new Set(
-      existingMeeting.actionItems.map(a => `${a.assigneeId}:${a.content}`)
+    const parsedActionKeys = new Set(
+      parsedActions.map(p => {
+        const user = users.find(u => u.name === p.assigneeName);
+        return user ? `${user.id}:${p.content}` : null;
+      }).filter(Boolean) as string[]
     );
 
+    const keptActionIds = new Set<string>();
+    existingMeeting.actionItems.forEach(action => {
+      const key = `${action.assigneeId}:${action.content}`;
+      if (parsedActionKeys.has(key)) {
+        keptActionIds.add(action.id);
+      }
+    });
+
+    const deletedActionIds = existingMeeting.actionItems
+      .filter(a => !keptActionIds.has(a.id))
+      .map(a => a.id);
+
+    const keptActions = existingMeeting.actionItems.filter(a => keptActionIds.has(a.id));
     const newActions = parsedActions
       .filter(parsed => {
         const user = users.find(u => u.name === parsed.assigneeName);
-        return user && !existingActionContents.has(`${user.id}:${parsed.content}`);
+        if (!user) return false;
+        const key = `${user.id}:${parsed.content}`;
+        const existing = existingMeeting.actionItems.find(
+          a => a.assigneeId === user.id && a.content === parsed.content
+        );
+        if (existing) {
+          keptActionIds.add(existing.id);
+          return false;
+        }
+        return true;
       })
-      .map(parsed => createActionItem(parsed, id, existingMeeting.title, users, currentUser.id))
+      .map((parsed, index) => createActionItem(parsed, id, existingMeeting.title, users, currentUser.id, keptActions.length + index))
       .filter(Boolean) as ActionItem[];
+
+    const updatedMeetingActions = [
+      ...existingMeeting.actionItems.filter(a => keptActionIds.has(a.id)),
+      ...newActions
+    ];
 
     const newNotifications: Notification[] = newActions.map(action => ({
       id: generateId('n'),
@@ -174,15 +206,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     const updatedMeeting: Meeting = {
       ...existingMeeting,
       ...updates,
-      actionItems: [...existingMeeting.actionItems, ...newActions],
+      actionItems: updatedMeetingActions,
       updatedAt: new Date().toISOString(),
     };
 
     set(state => {
       const updatedMeetings = [...state.meetings];
       updatedMeetings[meetingIndex] = updatedMeeting;
-      const updatedActions = [...newActions, ...state.actions];
-      const updatedNotifications = [...newNotifications, ...state.notifications];
+      
+      const updatedActions = state.actions
+        .filter(a => a.meetingId !== id || keptActionIds.has(a.id))
+        .concat(newActions);
+      
+      const updatedNotifications = [...newNotifications, ...state.notifications]
+        .filter(n => !deletedActionIds.includes(n.relatedId));
 
       storage.saveMeetings(updatedMeetings);
       storage.saveActions(updatedActions);
@@ -217,7 +254,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   getFilteredMeetings: () => {
     const { meetings, meetingFilters } = get();
-    const { search, project, attendee, dateFrom, dateTo } = meetingFilters;
+    const { search, project, meetingType, attendee, dateFrom, dateTo } = meetingFilters;
 
     return meetings.filter(meeting => {
       if (search) {
@@ -228,6 +265,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (!inTitle && !inDiscussion && !inDecisions) return false;
       }
       if (project && meeting.project !== project) return false;
+      if (meetingType && meeting.meetingType !== meetingType) return false;
       if (attendee && !meeting.attendees.includes(attendee)) return false;
       if (dateFrom && meeting.date < dateFrom) return false;
       if (dateTo && meeting.date > dateTo) return false;
@@ -311,25 +349,79 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  reorderActions: (actionIds, status) => {
+    set(state => {
+      const updatedActions = state.actions.map(action => {
+        const index = actionIds.indexOf(action.id);
+        if (index !== -1) {
+          return {
+            ...action,
+            sortOrder: index,
+            status,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return action;
+      });
+
+      const updatedMeetings = state.meetings.map(meeting => ({
+        ...meeting,
+        actionItems: meeting.actionItems.map(ai => {
+          const updated = updatedActions.find(a => a.id === ai.id);
+          return updated || ai;
+        }),
+      }));
+
+      storage.saveActions(updatedActions);
+      storage.saveMeetings(updatedMeetings);
+
+      return {
+        actions: updatedActions,
+        meetings: updatedMeetings,
+      };
+    });
+  },
+
   getFilteredActions: () => {
     const { actions, actionFilters } = get();
     const { search, assignee, meetingId, status } = actionFilters;
 
-    return actions.filter(action => {
-      if (search && !action.content.toLowerCase().includes(search.toLowerCase())) return false;
-      if (assignee && action.assigneeId !== assignee) return false;
-      if (meetingId && action.meetingId !== meetingId) return false;
-      if (status && action.status !== status) return false;
-      return true;
-    });
+    return actions
+      .filter(action => {
+        if (search && !action.content.toLowerCase().includes(search.toLowerCase())) return false;
+        if (assignee && action.assigneeId !== assignee) return false;
+        if (meetingId && action.meetingId !== meetingId) return false;
+        if (status && action.status !== status) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.status !== b.status) return 0;
+        return (a.sortOrder || 0) - (b.sortOrder || 0);
+      });
   },
 
   getActionsByAssignee: (assigneeId) => {
-    return get().actions.filter(a => a.assigneeId === assigneeId);
+    return get().actions
+      .filter(a => a.assigneeId === assigneeId)
+      .sort((a, b) => {
+        if (a.status !== b.status) {
+          const statusOrder = { 'todo': 0, 'in-progress': 1, 'done': 2 };
+          return statusOrder[a.status] - statusOrder[b.status];
+        }
+        return (a.sortOrder || 0) - (b.sortOrder || 0);
+      });
   },
 
   getActionsByMeeting: (meetingId) => {
-    return get().actions.filter(a => a.meetingId === meetingId);
+    return get().actions
+      .filter(a => a.meetingId === meetingId)
+      .sort((a, b) => {
+        if (a.status !== b.status) {
+          const statusOrder = { 'todo': 0, 'in-progress': 1, 'done': 2 };
+          return statusOrder[a.status] - statusOrder[b.status];
+        }
+        return (a.sortOrder || 0) - (b.sortOrder || 0);
+      });
   },
 
   markNotificationRead: (notificationId) => {
@@ -343,15 +435,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   markAllNotificationsRead: () => {
+    const { currentUser } = get();
     set(state => {
-      const updatedNotifications = state.notifications.map(n => ({ ...n, read: true }));
+      const updatedNotifications = state.notifications.map(n =>
+        n.recipientId === currentUser.id ? { ...n, read: true } : n
+      );
       storage.saveNotifications(updatedNotifications);
       return { notifications: updatedNotifications };
     });
   },
 
   getUnreadNotificationCount: () => {
-    return get().notifications.filter(n => !n.read).length;
+    const { notifications, currentUser } = get();
+    return notifications.filter(n => !n.read && n.recipientId === currentUser.id).length;
   },
 
   sendMeetingEmail: async (meetingId) => {
