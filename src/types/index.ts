@@ -42,6 +42,8 @@ export interface Notification {
   type: 'action-completed' | 'meeting-created' | 'action-assigned';
   recipientId: string;
   content: string;
+  meetingId?: string;
+  meetingTitle?: string;
   relatedId: string;
   relatedType: 'meeting' | 'action';
   read: boolean;

@@ -27,6 +27,7 @@ export const storage = {
   migrateData() {
     const actions = this.getActions();
     const meetings = this.getMeetings();
+    const notifications = this.getNotifications();
     const filters = localStorage.getItem('meeting_tracker_meeting_filters');
     const history = localStorage.getItem(STORAGE_KEYS.ACTION_HISTORY);
     
@@ -55,6 +56,34 @@ export const storage = {
     }));
     if (actionsChanged) {
       this.saveMeetings(migratedMeetings);
+    }
+
+    let notificationsChanged = false;
+    const migratedNotifications = notifications.map(n => {
+      if (!n.meetingId && n.relatedType === 'action') {
+        const action = migratedActions.find(a => a.id === n.relatedId);
+        if (action) {
+          notificationsChanged = true;
+          const meeting = meetings.find(m => m.id === action.meetingId);
+          const mt = action.meetingTitle || meeting?.title || '';
+          return {
+            ...n,
+            meetingId: action.meetingId,
+            meetingTitle: mt,
+            content: n.content.replace(
+              /给你分配了新的行动项：/,
+              `给你分配了新的行动项（来自「${mt}」）：`
+            ).replace(
+              /完成了行动项：/,
+              `完成了行动项（来自「${mt}」）：`
+            ),
+          };
+        }
+      }
+      return n;
+    });
+    if (notificationsChanged) {
+      this.saveNotifications(migratedNotifications);
     }
 
     if (filters) {

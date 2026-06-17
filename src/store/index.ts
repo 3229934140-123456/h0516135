@@ -123,7 +123,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       id: generateId('n'),
       type: 'action-assigned',
       recipientId: action.assigneeId,
-      content: `${currentUser.name}给你分配了新的行动项：${action.content}`,
+      content: `${currentUser.name}给你分配了新的行动项（来自「${meetingData.title}」）：${action.content}`,
+      meetingId,
+      meetingTitle: meetingData.title,
       relatedId: action.id,
       relatedType: 'action',
       read: false,
@@ -168,102 +170,120 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (meetingIndex === -1) return;
 
     const existingMeeting = meetings[meetingIndex];
-    const allContent = `${updates.discussionPoints !== undefined ? updates.discussionPoints : existingMeeting.discussionPoints}\n${updates.decisions !== undefined ? updates.decisions : existingMeeting.decisions}`;
-    const parsedActions = parseActionsFromContent(allContent, users);
-    
-    const parsedActionKeys = new Set(
-      parsedActions.map(p => {
-        const user = users.find(u => u.name === p.assigneeName);
-        return user ? `${user.id}:${p.content}` : null;
-      }).filter(Boolean) as string[]
-    );
 
-    const keptActionIds = new Set<string>();
-    existingMeeting.actionItems.forEach(action => {
-      const key = `${action.assigneeId}:${action.content}`;
-      if (parsedActionKeys.has(key)) {
-        keptActionIds.add(action.id);
-      }
-    });
-
-    const deletedActionIds = existingMeeting.actionItems
-      .filter(a => !keptActionIds.has(a.id))
-      .map(a => a.id);
+    const contentChanged =
+      updates.discussionPoints !== undefined ||
+      updates.decisions !== undefined;
 
     const newTitle = updates.title !== undefined ? updates.title : existingMeeting.title;
     const titleChanged = updates.title !== undefined && updates.title !== existingMeeting.title;
 
-    const keptActions = existingMeeting.actionItems.filter(a => keptActionIds.has(a.id));
-    const newActions = parsedActions
-      .filter(parsed => {
-        const user = users.find(u => u.name === parsed.assigneeName);
-        if (!user) return false;
-        const existing = existingMeeting.actionItems.find(
-          a => a.assigneeId === user.id && a.content === parsed.content
-        );
-        if (existing) {
-          keptActionIds.add(existing.id);
-          return false;
-        }
-        return true;
-      })
-      .map((parsed, index) => createActionItem(parsed, id, newTitle, users, currentUser.id, keptActions.length + index))
-      .filter(Boolean) as ActionItem[];
-
-    const updatedMeetingActions = [
-      ...existingMeeting.actionItems
-        .filter(a => keptActionIds.has(a.id))
-        .map(a => titleChanged ? { ...a, meetingTitle: newTitle } : a),
-      ...newActions
-    ];
-
     const now = new Date().toISOString();
-    const newNotifications: Notification[] = newActions.map(action => ({
-      id: generateId('n'),
-      type: 'action-assigned',
-      recipientId: action.assigneeId,
-      content: `${currentUser.name}给你分配了新的行动项：${action.content}`,
-      relatedId: action.id,
-      relatedType: 'action',
-      read: false,
-      createdAt: now,
-    }));
+    let keptActionIds = new Set<string>();
+    let deletedActionIds: string[] = [];
+    let newActions: ActionItem[] = [];
+    let newNotifications: Notification[] = [];
+    let createdHistory: ActionHistoryLog[] = [];
+    let deletedHistory: ActionHistoryLog[] = [];
 
-    const createdHistory: ActionHistoryLog[] = newActions.map(action => ({
-      id: generateId('h'),
-      actionId: action.id,
-      meetingId: id,
-      type: 'created',
-      operatorId: currentUser.id,
-      operatorName: currentUser.name,
-      timestamp: now,
-    }));
+    if (contentChanged) {
+      const newDiscussion = updates.discussionPoints !== undefined ? updates.discussionPoints : existingMeeting.discussionPoints;
+      const newDecisions = updates.decisions !== undefined ? updates.decisions : existingMeeting.decisions;
+      const allContent = `${newDiscussion}\n${newDecisions}`;
+      const parsedActions = parseActionsFromContent(allContent, users);
 
-    const deletedHistory: ActionHistoryLog[] = deletedActionIds.map(aid => {
-      const existing = existingMeeting.actionItems.find(a => a.id === aid);
-      return {
-        id: generateId('h'),
-        actionId: aid,
+      const parsedActionKeys = new Set(
+        parsedActions.map(p => {
+          const user = users.find(u => u.name === p.assigneeName);
+          return user ? `${user.id}:${p.content}` : null;
+        }).filter(Boolean) as string[]
+      );
+
+      existingMeeting.actionItems.forEach(action => {
+        const key = `${action.assigneeId}:${action.content}`;
+        if (parsedActionKeys.has(key)) {
+          keptActionIds.add(action.id);
+        }
+      });
+
+      deletedActionIds = existingMeeting.actionItems
+        .filter(a => !keptActionIds.has(a.id))
+        .map(a => a.id);
+
+      const keptActions = existingMeeting.actionItems.filter(a => keptActionIds.has(a.id));
+      newActions = parsedActions
+        .filter(parsed => {
+          const user = users.find(u => u.name === parsed.assigneeName);
+          if (!user) return false;
+          const existing = existingMeeting.actionItems.find(
+            a => a.assigneeId === user.id && a.content === parsed.content
+          );
+          if (existing) {
+            keptActionIds.add(existing.id);
+            return false;
+          }
+          return true;
+        })
+        .map((parsed, index) => createActionItem(parsed, id, newTitle, users, currentUser.id, keptActions.length + index))
+        .filter(Boolean) as ActionItem[];
+
+      newNotifications = newActions.map(action => ({
+        id: generateId('n'),
+        type: 'action-assigned' as const,
+        recipientId: action.assigneeId,
+        content: `${currentUser.name}给你分配了新的行动项（来自「${newTitle}」）：${action.content}`,
         meetingId: id,
-        type: 'deleted',
-        oldStatus: existing?.status,
+        meetingTitle: newTitle,
+        relatedId: action.id,
+        relatedType: 'action' as const,
+        read: false,
+        createdAt: now,
+      }));
+
+      createdHistory = newActions.map(action => ({
+        id: generateId('h'),
+        actionId: action.id,
+        meetingId: id,
+        type: 'created' as const,
         operatorId: currentUser.id,
         operatorName: currentUser.name,
         timestamp: now,
-      };
-    });
+      }));
+
+      deletedHistory = deletedActionIds.map(aid => {
+        const existing = existingMeeting.actionItems.find(a => a.id === aid);
+        return {
+          id: generateId('h'),
+          actionId: aid,
+          meetingId: id,
+          type: 'deleted' as const,
+          oldStatus: existing?.status,
+          operatorId: currentUser.id,
+          operatorName: currentUser.name,
+          timestamp: now,
+        };
+      });
+    } else {
+      existingMeeting.actionItems.forEach(a => keptActionIds.add(a.id));
+    }
+
+    const keptActionsList = existingMeeting.actionItems
+      .filter(a => keptActionIds.has(a.id))
+      .map(a => titleChanged ? { ...a, meetingTitle: newTitle } : a);
+
+    const updatedMeetingActions = [...keptActionsList, ...newActions];
 
     const updatedMeeting: Meeting = {
       ...existingMeeting,
       ...updates,
       actionItems: updatedMeetingActions,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
 
     set(state => {
       const updatedMeetings = [...state.meetings];
       updatedMeetings[meetingIndex] = updatedMeeting;
-      
+
       let updatedActions = state.actions
         .filter(a => a.meetingId !== id || keptActionIds.has(a.id))
         .concat(newActions);
@@ -273,9 +293,27 @@ export const useAppStore = create<AppState>((set, get) => ({
           a.meetingId === id ? { ...a, meetingTitle: newTitle } : a
         );
       }
-      
-      const updatedNotifications = [...newNotifications, ...state.notifications]
+
+      let updatedNotifications = [...newNotifications, ...state.notifications]
         .filter(n => !deletedActionIds.includes(n.relatedId));
+
+      if (titleChanged) {
+        updatedNotifications = updatedNotifications.map(n => {
+          if (n.meetingId === id && n.meetingTitle) {
+            const oldTitle = n.meetingTitle;
+            const newContent = n.content.replace(
+              `（来自「${oldTitle}」）`,
+              `（来自「${newTitle}」）`
+            );
+            return {
+              ...n,
+              meetingTitle: newTitle,
+              content: newContent,
+            };
+          }
+          return n;
+        });
+      }
 
       const updatedHistory = [...createdHistory, ...deletedHistory, ...state.actionHistory];
 
@@ -372,11 +410,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (wasNotDone && isNowDone) {
       const meeting = meetings.find(m => m.id === existingAction.meetingId);
       if (meeting && meeting.createdBy !== currentUser.id) {
+        const mt = existingAction.meetingTitle || meeting.title;
         newNotifications.push({
           id: generateId('n'),
           type: 'action-completed',
           recipientId: meeting.createdBy,
-          content: `${currentUser.name}完成了行动项：${existingAction.content}`,
+          content: `${currentUser.name}完成了行动项（来自「${mt}」）：${existingAction.content}`,
+          meetingId: existingAction.meetingId,
+          meetingTitle: mt,
           relatedId: existingAction.id,
           relatedType: 'action',
           read: false,
@@ -603,9 +644,26 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   getCurrentUserNotifications: () => {
-    const { notifications, currentUser } = get();
+    const { notifications, currentUser, meetings } = get();
     return notifications
       .filter(n => n.recipientId === currentUser.id)
+      .map(n => {
+        if (n.meetingId && n.meetingTitle) {
+          const meeting = meetings.find(m => m.id === n.meetingId);
+          if (meeting && meeting.title !== n.meetingTitle) {
+            const oldTitle = n.meetingTitle;
+            return {
+              ...n,
+              meetingTitle: meeting.title,
+              content: n.content.replace(
+                `（来自「${oldTitle}」）`,
+                `（来自「${meeting.title}」）`
+              ),
+            };
+          }
+        }
+        return n;
+      })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   },
 
